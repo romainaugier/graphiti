@@ -9,6 +9,7 @@
 #include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdarg.h>
 
 /*
  * For now, no official techniques has been implemented,
@@ -129,15 +130,39 @@ typedef long long i64;
 /*****************/
 /* Useful macros */
 
-#define GRAPHITI_ERR(msg, ...) fprintf(stderr, msg, __VA_ARGS__)
+#if defined(_MSC_VER)
+#define GRAPHITI_INLINE __forceinline
+#elif defined(__GNUC__) || defined(__clang__)
+#define GRAPHITI_INLINE __attribute__((always_inline))
+#pragma GCC diagnostic ignored "-Wattributes"
+#endif /* defined(_MSC_VER) */
+
+#define GRAPHITI_UNUSED(x) ((void)x)
+
+void graphiti_err(const char* msg, ...)
+{
+    va_list v;
+    va_start(v, msg);
+    vfprintf(stderr, msg, v);
+    va_end(v);
+}
+
 #define GRAPHITI_ASSERT(expr, msg) \
     if(!(expr)) { fprintf(stderr, "Graphiti Assertion failed: %s (%s at line: %d)", msg, __FILE__, __LINE__); abort(); }
 
+void graphiti_dbg(const char* msg, ...)
+{
 #if defined(GRAPHITI_DEBUG)
-#define GRAPHITI_DBG(msg, ...) fprintf(stdout, msg, __VA_ARGS__)
+    va_list v;
+    va_start(v, msg);
+    vfprintf(stdout, msg, v);
+    va_end(v);
+
+    fflush(stdout);
 #else
-#define GRAPHITI_DBG(msg, ...)
+    GRAPHITI_UNUSED(msg);
 #endif /* defined(GRAPHITI_DEBUG) */
+}
 
 #define GRAPHITI_MIN(lhs, rhs) ((lhs) < (rhs) ? (lhs) : (rhs))
 #define GRAPHITI_MAX(lhs, rhs) ((lhs) > (rhs) ? (lhs) : (rhs))
@@ -147,12 +172,6 @@ typedef long long i64;
 #define GRAPHITI_ALLOCA(size) _malloca((size))
 #elif defined(__GNUC__) || defined(__clang__)
 #define GRAPHITI_ALLOCA(size) alloca((size))
-#endif /* defined(_MSC_VER) */
-
-#if defined(_MSC_VER)
-#define GRAPHITI_INLINE __forceinline
-#elif defined(__GNUC__) || defined(__clang__)
-#define GRAPHITI_INLINE __attribute__((always_inline))
 #endif /* defined(_MSC_VER) */
 
 /*
@@ -506,7 +525,7 @@ GraphitiGraph* graphiti_new_graph(void)
 
     if(graph == NULL)
     {
-        GRAPHITI_ERR("Cannot allocate memory for graph\n");
+        graphiti_err("Cannot allocate memory for graph\n");
         return NULL;
     }
 
@@ -514,7 +533,7 @@ GraphitiGraph* graphiti_new_graph(void)
 
     if(graph->nodes == NULL)
     {
-        GRAPHITI_ERR("Cannot allocate memory for nodes\n");
+        graphiti_err("Cannot allocate memory for nodes\n");
         GRAPHITI_FREE(graph);
         return NULL;
     }
@@ -522,7 +541,7 @@ GraphitiGraph* graphiti_new_graph(void)
     graph->count = 0;
     graph->capacity = GRAPHITI_GRAPH_INITIAL_CAPACITY;
 
-    GRAPHITI_DBG("Created new graph (capacity: %zu)\n", graph->capacity);
+    graphiti_dbg("Created new graph (capacity: %zu)\n", graph->capacity);
 
     return graph;
 }
@@ -546,7 +565,7 @@ void graphiti_delete_graph(GraphitiGraph* graph)
 
     GRAPHITI_FREE(graph);
 
-    GRAPHITI_DBG("Deleted graph\n");
+    graphiti_dbg("Deleted graph\n");
 }
 
 GraphitiNodeID graphiti_add_node(GraphitiGraph* graph,
@@ -562,7 +581,7 @@ GraphitiNodeID graphiti_add_node(GraphitiGraph* graph,
 
         if(new_nodes == NULL)
         {
-            GRAPHITI_ERR("Cannot reallocate memory to add a new node");
+            graphiti_err("Cannot reallocate memory to add a new node");
             return GRAPHITI_INVALID_NODE_ID;
         }
 
@@ -579,7 +598,7 @@ GraphitiNodeID graphiti_add_node(GraphitiGraph* graph,
 
         if(node->content == NULL)
         {
-            GRAPHITI_ERR("Cannot allocate memory to copy node content");
+            graphiti_err("Cannot allocate memory to copy node content");
             return GRAPHITI_INVALID_NODE_ID;
         }
 
@@ -599,7 +618,7 @@ GraphitiNodeID graphiti_add_node(GraphitiGraph* graph,
 
     node->id = graph->count;
 
-    GRAPHITI_DBG("Added new node (id: %zu, content_sz: %zu)\n",
+    graphiti_dbg("Added new node (id: %zu, content_sz: %zu)\n",
                  node->id,
                  node->content_sz);
 
@@ -634,7 +653,7 @@ bool graphiti_connect_nodes(GraphitiGraph* graph,
     out_node->outputs[out_node->num_outputs++] = in;
     in_node->inputs[in_node->num_inputs++] = out;
 
-    GRAPHITI_DBG("Connected nodes: %zu -> %zu\n", out, in);
+    graphiti_dbg("Connected nodes: %zu -> %zu\n", out, in);
 
     return true;
 }
@@ -703,7 +722,7 @@ GraphitiNode** graphiti_sort_graph_topo(GraphitiGraph* graph,
                                         u32* num_levels,
                                         u32* num_ranks)
 {
-    GRAPHITI_DBG("Starting topological sort\n");
+    graphiti_dbg("Starting topological sort\n");
 
     GRAPHITI_SQ_NEW(GraphitiNodeInfo*, info_queue, graph->count);
 
@@ -714,7 +733,7 @@ GraphitiNode** graphiti_sort_graph_topo(GraphitiGraph* graph,
 
     if(info == NULL)
     {
-        GRAPHITI_ERR("Cannot allocate memory for graph topo sorting info");
+        graphiti_err("Cannot allocate memory for graph topo sorting info");
 
         return NULL;
     }
@@ -782,19 +801,19 @@ GraphitiNode** graphiti_sort_graph_topo(GraphitiGraph* graph,
 
     if(sorted_nodes_count != graph->count)
     {
-        GRAPHITI_ERR("Error while sorting nodes, there is probably a cycle");
+        graphiti_err("Error while sorting nodes, there is probably a cycle");
         GRAPHITI_FREE(sorted_nodes);
         return NULL;
     }
 
-    GRAPHITI_DBG("Finished topological sort\n");
+    graphiti_dbg("Finished topological sort\n");
 
     return sorted_nodes;
 }
 
 void graphiti_layout_graph(GraphitiGraph* graph, GraphitiOptions* options)
 {
-    GRAPHITI_DBG("Starting graph layout\n");
+    graphiti_dbg("Starting graph layout\n");
 
     u32 num_levels = 0;
     u32 num_ranks = 0;
@@ -816,7 +835,7 @@ void graphiti_layout_graph(GraphitiGraph* graph, GraphitiOptions* options)
 
     if(grid == NULL)
     {
-        GRAPHITI_ERR("Cannot allocate memory for the layout grid");
+        graphiti_err("Cannot allocate memory for the layout grid");
         GRAPHITI_FREE(sorted_nodes);
         return;
     }
@@ -937,8 +956,8 @@ void graphiti_layout_graph(GraphitiGraph* graph, GraphitiOptions* options)
 
     GRAPHITI_FREE(sorted_nodes);
 
-    GRAPHITI_DBG("Finished graph layout\n");
-    GRAPHITI_DBG("Layout width: %u, height: %u\n", graph->width, graph->height);
+    graphiti_dbg("Finished graph layout\n");
+    graphiti_dbg("Layout width: %u, height: %u\n", graph->width, graph->height);
 }
 
 typedef struct {
@@ -1026,23 +1045,20 @@ void graphiti_draw_connection(char* canvas, u32 canvas_width, u32 canvas_height,
 
         GraphitiAStarNode current = open_list[current_idx];
 
-        /* Remove from open list */
         for(u32 i = current_idx; i < open_count - 1; i++)
             open_list[i] = open_list[i + 1];
 
         open_count--;
 
-        /* Add to closed list */
         closed_list[current.y * canvas_width + current.x] = true;
 
-        /* Check if we reached the goal */
         if(current.x == end_x && current.y == end_y)
         {
             found = true;
             break;
         }
 
-        /* Check neighbors (4-directional) */
+        /* Check neighbors */
         i32 dx[] = {0, 1, 0, -1};
         i32 dy[] = {-1, 0, 1, 0};
 
@@ -1106,52 +1122,45 @@ void graphiti_draw_connection(char* canvas, u32 canvas_width, u32 canvas_height,
         u32 path_x = end_x;
         u32 path_y = end_y;
 
-        u32 ppprev_x = 0;
-        u32 ppprev_y = 0;
-
-        u32 pprev_x = 0;
-        u32 pprev_y = 0;
+        u32 prev_x = path_x;
+        u32 prev_y = path_y;
 
         while(true)
         {
             u32 idx = path_y * canvas_width + path_x;
-            u32 prev_x = came_from[idx].parent_x;
-            u32 prev_y = came_from[idx].parent_y;
+            u32 next_x = came_from[idx].parent_x;
+            u32 next_y = came_from[idx].parent_y;
 
             if(path_x == end_x && path_y == end_y)
             {
-                if(prev_x == path_x)
+                if(next_x == path_x)
                     CANVAS_AT(path_x, path_y) = GRAPHITI_CONN_VERTICAL_CHAR;
                 else
                     CANVAS_AT(path_x, path_y) = GRAPHITI_CONN_HTOV_CHAR;
             }
-            else if(CANVAS_AT(path_x, path_y) == ' ' || CANVAS_AT(path_x, path_y) == GRAPHITI_CONN_VTOH_CHAR)
+            else if(CANVAS_AT(path_x, path_y) == ' ')
             {
-                if(prev_x == path_x)
+                if(next_x != prev_x && next_y < path_y)
+                    CANVAS_AT(path_x, path_y) = GRAPHITI_CONN_VTOH_CHAR;
+                else if(next_x != prev_x && next_y < prev_y)
+                    CANVAS_AT(path_x, path_y) = GRAPHITI_CONN_HTOV_CHAR;
+                else if(next_x == path_x)
                     CANVAS_AT(path_x, path_y) = GRAPHITI_CONN_VERTICAL_CHAR;
                 else
-                {
-                    if(path_x == prev_x && prev_y != pprev_y)
-                        CANVAS_AT(pprev_x, pprev_y) = GRAPHITI_CONN_VTOH_CHAR;
-
                     CANVAS_AT(path_x, path_y) = GRAPHITI_CONN_HORIZONTAL_CHAR;
-                }
             }
 
-            path_x = prev_x;
-            path_y = prev_y;
+            prev_x = path_x;
+            prev_y = path_y;
+
+            path_x = next_x;
+            path_y = next_y;
 
             if((path_x == start_x && path_y == start_y + 1))
                 break;
-
-            ppprev_x = pprev_x;
-            ppprev_y = pprev_y;
-
-            pprev_x = prev_x;
-            pprev_y = prev_y;
         }
 
-        if(pprev_x != start_x)
+        if(prev_x != start_x)
             CANVAS_AT(start_x, start_y + 1) = GRAPHITI_CONN_VTOH_CHAR;
         else
             CANVAS_AT(start_x, start_y + 1) = GRAPHITI_CONN_VERTICAL_CHAR;
@@ -1174,7 +1183,7 @@ void graphiti_print_ascii(GraphitiGraph* graph)
 
     if(canvas == NULL)
     {
-        GRAPHITI_ERR("Cannot allocate memory for drawing canvas");
+        graphiti_err("Cannot allocate memory for drawing canvas");
         return;
     }
 
