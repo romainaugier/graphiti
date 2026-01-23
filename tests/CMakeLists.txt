@@ -16,6 +16,8 @@ foreach(TEST_FILE ${TEST_FILES})
     add_executable(${TEST_NAME} ${TEST_FILE})
     set_target_options(${TEST_NAME})
 
+set_target_properties(${TEST_NAME} PROPERTIES C_STANDARD 99)
+
     add_test(${TEST_NAME} ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/${TEST_NAME})
 endforeach()
 
