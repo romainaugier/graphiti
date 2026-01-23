@@ -12,18 +12,27 @@ For now, only acyclic graphs are supported. A sanitization pass is planned to ad
 #define GRAPHITI_IMPLEMENTATION
 #include "graphiti.h"
 
-int main()
+int main(void)
 {
     GraphitiGraph* graph = graphiti_new_graph();
 
-    GraphitiNodeID node1 = graphiti_add_node(graph, "Start", 5, false);
-    GraphitiNodeID node2 = graphiti_add_node(graph, "Other\nStart", 11, false);
-    GraphitiNodeID node3 = graphiti_add_node(graph, "Middle", 6, false);
-    GraphitiNodeID node4 = graphiti_add_node(graph, "End", 3, false);
+    GraphitiNodeID start = graphiti_add_node(graph, "Start", 5, false);
+    GraphitiNodeID a1 = graphiti_add_node(graph, "Process A1", 10, false);
+    GraphitiNodeID a2 = graphiti_add_node(graph, "Process A2", 10, false);
+    GraphitiNodeID b1 = graphiti_add_node(graph, "Process B1", 10, false);
+    GraphitiNodeID b2 = graphiti_add_node(graph, "Process B2", 10, false);
+    GraphitiNodeID merge = graphiti_add_node(graph, "Merge Point", 11, false);
+    GraphitiNodeID c1 = graphiti_add_node(graph, "Validation", 10, false);
+    GraphitiNodeID end = graphiti_add_node(graph, "End", 3, true);
 
-    graphiti_connect_nodes(graph, node1, node3);
-    graphiti_connect_nodes(graph, node2, node3);
-    graphiti_connect_nodes(graph, node3, node4);
+    graphiti_connect_nodes(graph, start, a1);
+    graphiti_connect_nodes(graph, start, b1);
+    graphiti_connect_nodes(graph, a1, a2);
+    graphiti_connect_nodes(graph, b1, b2);
+    graphiti_connect_nodes(graph, a2, merge);
+    graphiti_connect_nodes(graph, b2, merge);
+    graphiti_connect_nodes(graph, merge, c1);
+    graphiti_connect_nodes(graph, c1, end);
 
     GraphitiOptions options;
     graphiti_default_options(&options);
@@ -38,22 +47,39 @@ int main()
 
 Current output (non-straight lines are being worked at the moment).
 ```
-
- =-----=   =-----=
- |Start|   |Other|
- =--v--=   |Start|
-    '---   =--v--=
-       |      |
-       |      |
-       | ,----|
-     =-v-v--=
-     |Middle|
-     =---v--=
-         |
-         |
-         |
-       =-v-=
-       |End|
-       =---=
-
+                                
+           =-----=              
+           |Start|              
+           =v-v--=              
+            | '-------,         
+            |         |         
+       ,----'         |         
+ =-----v----=   =-----v----=    
+ |Process A1|   |Process B1|    
+ =-----v----=   =-----v----=    
+       |              |         
+       |              |         
+       |              |         
+ =-----v----=   =-----v----=    
+ |Process A2|   |Process B2|    
+ =-----v----=   =-----v----=    
+       '---,          |         
+           |          |         
+           |  ,-------'         
+        =--v--v-----=           
+        |Merge Point|           
+        =-----v-----=           
+              |                 
+              |                 
+              |                 
+        =-----v----=            
+        |Validation|            
+        =-----v----=            
+              |                 
+              |                 
+              |                 
+            =-v-=               
+            |End|               
+            =---=               
+                                
 ```
