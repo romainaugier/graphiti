@@ -103,6 +103,14 @@ void graphiti_print_graph(GraphitiGraph* graph,
 
 #define GRAPHITI_GOLDEN_RATIO ((double)1.6180339887498948482045868343656381177203091798057628)
 
+#if !defined(GRAPHITI_MALLOC)
+#define GRAPHITI_MALLOC malloc
+#endif /* !defined(GRAPHITI_MALLOC) */
+
+#if !defined(GRAPHITI_FREE)
+#define GRAPHITI_FREE free
+#endif /* !defined(GRAPHITI_FREE) */
+
 /*******************/
 /* Useful typedefs */
 
@@ -149,6 +157,8 @@ typedef long long i64;
 
 /*
  * What could be the safest maximum size we can allocate using alloca ?
+ * Windows stack size is 1MB, Linux is 8MB, let's allow 16KB per alloc and
+ * fall back to heap allocation when necessary
  */
 #define GRAPHITI_ALLOCA_MAX_SZ (4096 * 4)
 
@@ -182,21 +192,113 @@ typedef long long i64;
     name##_sq_ptr[name##_sq_head];                         \
     name##_sq_head = (name##_sq_head + 1) % name##_sq_cap;
 
+/**************************************************/
+/* Small and simple priority queue implementation */
+
+#if !defined(GRAPHITI_PQUEUE_MAX_ELEMENTS)
+#define GRAPHITI_PQUEUE_MAX_ELEMENTS 100
+#endif /* !defined(GRAPHITI_PQUEUE_MAX_ELEMENTS) */
+
+#define GRAPHITI_SWAP(type, lhs, rhs) \
+    do {                              \
+        type tmp = *lhs;              \
+        *lhs = *rhs;                  \
+        *rhs = tmp;                   \
+    } while(0)
+
+typedef struct {
+    u32 value;
+    u64 data;
+} GraphitiPQueueItem;
+
+typedef struct {
+    GraphitiPQueueItem items[GRAPHITI_PQUEUE_MAX_ELEMENTS];
+    u32 sz;
+} GraphitiPQueue;
+
+void graphiti_pq_heapify_enqueue(GraphitiPQueue* pq, u32 idx)
+{
+    if(idx > 0 && pq->items[(idx - 1) / 2].value > pq->items[idx].value)
+    {
+        GRAPHITI_SWAP(GraphitiPQueueItem,
+                      &pq->items[(idx - 1) / 2],
+                      &pq->items[idx]);
+
+        graphiti_pq_heapify_enqueue(pq, (idx - 1) / 2);
+    }
+}
+
+bool graphiti_pq_enqueue(GraphitiPQueue* pq, u32 value, u64 data)
+{
+    if(pq->sz == GRAPHITI_PQUEUE_MAX_ELEMENTS)
+        return false;
+
+    pq->items[pq->sz++].value = value;
+    pq->items[pq->sz++].data = data;
+
+    graphiti_pq_heapify_enqueue(pq, pq->sz - 1);
+
+    return true;
+}
+
+void graphiti_pq_heapify_dequeue(GraphitiPQueue* pq, u32 idx)
+{
+    u32 smallest = idx;
+    u32 left = 2 * idx + 1;
+    u32 right = 2 * idx + 2;
+
+    if(left < pq->sz && pq->items[left].value < pq->items[smallest].value)
+        smallest = left;
+
+    if(right < pq->sz && pq->items[right].value < pq->items[smallest].value)
+        smallest = right;
+
+    if(smallest != idx)
+    {
+        GRAPHITI_SWAP(GraphitiPQueueItem,
+                      &pq->items[idx],
+                      &pq->items[smallest]);
+
+        graphiti_pq_heapify_dequeue(pq, smallest);
+    }
+}
+
+bool graphiti_pq_dequeue(GraphitiPQueue* pq, u32* value, u64* data)
+{
+    if(pq->sz == 0)
+        return false;
+
+    *value = pq->items[0].value;
+    *data = pq->items[0].data;
+
+    pq->items[0] = pq->items[--pq->sz];
+
+    graphiti_pq_heapify_dequeue(pq, 0);
+
+    return true;
+}
+
 /******************************************/
-/*
- * |  | -> minimum width of a node, without any content
- *
- * -
- *    -> minimum height of a node, without any content
- * -
- *
- * +-+
- * | |
- * +-+
- *
- */
+
 #define GRAPHITI_NODE_WIDTH 2
 #define GRAPHITI_NODE_HEIGHT 2
+
+#if !defined(GRAPHITI_NODE_CORNER_CHAR)
+#define GRAPHITI_NODE_CORNER_CHAR '='
+#endif /* !defined(GRAPHITI_NODE_CORNER_CHAR) */
+
+#if !defined(GRAPHITI_NODE_HORIZONTAL_CHAR)
+#define GRAPHITI_NODE_HORIZONTAL_CHAR '-'
+#endif /* !defined(GRAPHITI_NODE_HORIZONTAL_CHAR) */
+
+#if !defined(GRAPHITI_NODE_VERTICAL_CHAR)
+#define GRAPHITI_NODE_VERTICAL_CHAR '|'
+#endif /* !defined(GRAPHITI_NODE_VERTICAL_CHAR) */
+
+#define GRAPHITI_CONN_VERTICAL_CHAR '|'
+#define GRAPHITI_CONN_HORIZONTAL_CHAR '-'
+#define GRAPHITI_CONN_HTOV_CHAR ','
+#define GRAPHITI_CONN_VTOH_CHAR 0x27 /* ' */
 
 #define GRAPHITI_INVALID_NODE_ID GRAPHITI_U64_MAX
 
@@ -400,7 +502,7 @@ void graphiti_default_options(GraphitiOptions* options)
 
 GraphitiGraph* graphiti_new_graph(void)
 {
-    GraphitiGraph* graph = (GraphitiGraph*)malloc(sizeof(GraphitiGraph));
+    GraphitiGraph* graph = (GraphitiGraph*)GRAPHITI_MALLOC(sizeof(GraphitiGraph));
 
     if(graph == NULL)
     {
@@ -408,12 +510,12 @@ GraphitiGraph* graphiti_new_graph(void)
         return NULL;
     }
 
-    graph->nodes = (GraphitiNode*)malloc(GRAPHITI_GRAPH_INITIAL_CAPACITY * sizeof(GraphitiNode));
+    graph->nodes = (GraphitiNode*)GRAPHITI_MALLOC(GRAPHITI_GRAPH_INITIAL_CAPACITY * sizeof(GraphitiNode));
 
     if(graph->nodes == NULL)
     {
         GRAPHITI_ERR("Cannot allocate memory for nodes\n");
-        free(graph);
+        GRAPHITI_FREE(graph);
         return NULL;
     }
 
@@ -436,13 +538,13 @@ void graphiti_delete_graph(GraphitiGraph* graph)
             GraphitiNode* node = &graph->nodes[i];
 
             if(node->flags & GraphitiNodeFlag_OwnsContent)
-                free(node->content);
+                GRAPHITI_FREE(node->content);
         }
 
-        free(graph->nodes);
+        GRAPHITI_FREE(graph->nodes);
     }
 
-    free(graph);
+    GRAPHITI_FREE(graph);
 
     GRAPHITI_DBG("Deleted graph\n");
 }
@@ -473,7 +575,7 @@ GraphitiNodeID graphiti_add_node(GraphitiGraph* graph,
 
     if(copy_content)
     {
-        node->content = (char*)malloc(content_sz * sizeof(char));
+        node->content = (char*)GRAPHITI_MALLOC(content_sz * sizeof(char));
 
         if(node->content == NULL)
         {
@@ -608,7 +710,7 @@ GraphitiNode** graphiti_sort_graph_topo(GraphitiGraph* graph,
     *num_levels = 0;
     *num_ranks = 0;
 
-    GraphitiNodeInfo* info = (GraphitiNodeInfo*)malloc(graph->count * sizeof(GraphitiNodeInfo));
+    GraphitiNodeInfo* info = (GraphitiNodeInfo*)GRAPHITI_MALLOC(graph->count * sizeof(GraphitiNodeInfo));
 
     if(info == NULL)
     {
@@ -642,7 +744,7 @@ GraphitiNode** graphiti_sort_graph_topo(GraphitiGraph* graph,
         }
     }
 
-    GraphitiNode** sorted_nodes = (GraphitiNode**)malloc(graph->count * sizeof(GraphitiNode*));
+    GraphitiNode** sorted_nodes = (GraphitiNode**)GRAPHITI_MALLOC(graph->count * sizeof(GraphitiNode*));
     u64 sorted_nodes_count = 0;
     u32 max_level = 0;
     u32 max_rank = 0;
@@ -676,12 +778,12 @@ GraphitiNode** graphiti_sort_graph_topo(GraphitiGraph* graph,
     *num_levels = max_level + 1;
     *num_ranks = max_rank + 1;
 
-    free(info);
+    GRAPHITI_FREE(info);
 
     if(sorted_nodes_count != graph->count)
     {
         GRAPHITI_ERR("Error while sorting nodes, there is probably a cycle");
-        free(sorted_nodes);
+        GRAPHITI_FREE(sorted_nodes);
         return NULL;
     }
 
@@ -708,14 +810,14 @@ void graphiti_layout_graph(GraphitiGraph* graph, GraphitiOptions* options)
     GraphitiNode** grid;
 
     if(grid_sz > GRAPHITI_ALLOCA_MAX_SZ)
-        grid = (GraphitiNode**)malloc(grid_sz);
+        grid = (GraphitiNode**)GRAPHITI_MALLOC(grid_sz);
     else
         grid = GRAPHITI_ALLOCA(grid_sz);
 
     if(grid == NULL)
     {
         GRAPHITI_ERR("Cannot allocate memory for the layout grid");
-        free(sorted_nodes);
+        GRAPHITI_FREE(sorted_nodes);
         return;
     }
 
@@ -831,19 +933,242 @@ void graphiti_layout_graph(GraphitiGraph* graph, GraphitiOptions* options)
     graph->width = total_width + options->x_padding;
 
     if(grid_sz > GRAPHITI_ALLOCA_MAX_SZ)
-        free(grid);
+        GRAPHITI_FREE(grid);
 
-    free(sorted_nodes);
+    GRAPHITI_FREE(sorted_nodes);
 
     GRAPHITI_DBG("Finished graph layout\n");
     GRAPHITI_DBG("Layout width: %u, height: %u\n", graph->width, graph->height);
+}
+
+typedef struct {
+    u32 x;
+    u32 y;
+    u32 g_cost;
+    u32 h_cost;
+    u32 parent_x;
+    u32 parent_y;
+} GraphitiAStarNode;
+
+GRAPHITI_INLINE u32 graphiti_manhattan_distance(u32 x1, u32 y1, u32 x2, u32 y2)
+{
+    return (x1 > x2 ? x1 - x2 : x2 - x1) + (y1 > y2 ? y1 - y2 : y2 - y1);
+}
+
+GRAPHITI_INLINE bool graphiti_is_valid_path_pos(char* canvas,
+                                                u32 canvas_width,
+                                                u32 canvas_height,
+                                                u32 x,
+                                                u32 y)
+{
+    if(x >= canvas_width || y >= canvas_height)
+        return false;
+
+    char c = canvas[y * canvas_width + x];
+
+    return c == ' ' ||
+           c == GRAPHITI_CONN_VERTICAL_CHAR ||
+           c == GRAPHITI_CONN_HORIZONTAL_CHAR ||
+           c == GRAPHITI_CONN_HTOV_CHAR ||
+           c == GRAPHITI_CONN_VTOH_CHAR;
+}
+
+void graphiti_draw_connection(char* canvas, u32 canvas_width, u32 canvas_height,
+                              u32 start_x, u32 start_y, u32 end_x, u32 end_y)
+{
+    #define CANVAS_AT(x, y) canvas[(y) * canvas_width + (x)]
+    #define MAX_PATH_NODES 1024
+
+    GraphitiAStarNode open_list[MAX_PATH_NODES];
+    u32 open_count = 0;
+
+    bool* closed_list = (bool*)GRAPHITI_MALLOC(canvas_width * canvas_height * sizeof(bool));
+
+    if(closed_list == NULL)
+        return;
+
+    memset(closed_list, 0, canvas_width * canvas_height * sizeof(bool));
+
+    GraphitiAStarNode* came_from = (GraphitiAStarNode*)GRAPHITI_MALLOC(canvas_width *
+                                                                       canvas_height *
+                                                                       sizeof(GraphitiAStarNode));
+
+    if(came_from == NULL)
+    {
+        GRAPHITI_FREE(closed_list);
+        return;
+    }
+
+    memset(came_from, 0, canvas_width * canvas_height * sizeof(GraphitiAStarNode));
+
+    open_list[0].x = start_x;
+    open_list[0].y = start_y + 1;
+    open_list[0].g_cost = 0;
+    open_list[0].h_cost = graphiti_manhattan_distance(start_x, start_y + 1, end_x, end_y);
+    open_count = 1;
+
+    bool found = false;
+
+    while(open_count > 0 && !found)
+    {
+        u32 current_idx = 0;
+        u32 lowest_f = open_list[0].g_cost + open_list[0].h_cost;
+
+        for(u32 i = 1; i < open_count; i++)
+        {
+            u32 f = open_list[i].g_cost + open_list[i].h_cost;
+            if(f < lowest_f)
+            {
+                lowest_f = f;
+                current_idx = i;
+            }
+        }
+
+        GraphitiAStarNode current = open_list[current_idx];
+
+        /* Remove from open list */
+        for(u32 i = current_idx; i < open_count - 1; i++)
+            open_list[i] = open_list[i + 1];
+
+        open_count--;
+
+        /* Add to closed list */
+        closed_list[current.y * canvas_width + current.x] = true;
+
+        /* Check if we reached the goal */
+        if(current.x == end_x && current.y == end_y)
+        {
+            found = true;
+            break;
+        }
+
+        /* Check neighbors (4-directional) */
+        i32 dx[] = {0, 1, 0, -1};
+        i32 dy[] = {-1, 0, 1, 0};
+
+        for(u32 i = 0; i < 4; i++)
+        {
+            i32 nx = (i32)current.x + dx[i];
+            i32 ny = (i32)current.y + dy[i];
+
+            if(nx < 0 || ny < 0) continue;
+
+            u32 neighbor_x = (u32)nx;
+            u32 neighbor_y = (u32)ny;
+
+            /* Skip if at goal or if invalid position */
+            if((neighbor_x == end_x && neighbor_y == end_y) ||
+               graphiti_is_valid_path_pos(canvas, canvas_width, canvas_height, neighbor_x, neighbor_y))
+            {
+                if(closed_list[neighbor_y * canvas_width + neighbor_x])
+                    continue;
+
+                u32 new_g = current.g_cost + 1;
+
+                /* Check if already in open list */
+                bool in_open = false;
+                for(u32 j = 0; j < open_count; j++)
+                {
+                    if(open_list[j].x == neighbor_x && open_list[j].y == neighbor_y)
+                    {
+                        in_open = true;
+                        if(new_g < open_list[j].g_cost)
+                        {
+                            open_list[j].g_cost = new_g;
+                            open_list[j].parent_x = current.x;
+                            open_list[j].parent_y = current.y;
+                        }
+                        break;
+                    }
+                }
+
+                if(!in_open && open_count < MAX_PATH_NODES)
+                {
+                    open_list[open_count].x = neighbor_x;
+                    open_list[open_count].y = neighbor_y;
+                    open_list[open_count].g_cost = new_g;
+                    open_list[open_count].h_cost = graphiti_manhattan_distance(neighbor_x, neighbor_y, end_x, end_y);
+                    open_list[open_count].parent_x = current.x;
+                    open_list[open_count].parent_y = current.y;
+
+                    came_from[neighbor_y * canvas_width + neighbor_x].parent_x = current.x;
+                    came_from[neighbor_y * canvas_width + neighbor_x].parent_y = current.y;
+
+                    open_count++;
+                }
+            }
+        }
+    }
+
+    /* Reconstruct and draw path */
+    if(found)
+    {
+        u32 path_x = end_x;
+        u32 path_y = end_y;
+
+        u32 ppprev_x = 0;
+        u32 ppprev_y = 0;
+
+        u32 pprev_x = 0;
+        u32 pprev_y = 0;
+
+        while(true)
+        {
+            u32 idx = path_y * canvas_width + path_x;
+            u32 prev_x = came_from[idx].parent_x;
+            u32 prev_y = came_from[idx].parent_y;
+
+            if(path_x == end_x && path_y == end_y)
+            {
+                if(prev_x == path_x)
+                    CANVAS_AT(path_x, path_y) = GRAPHITI_CONN_VERTICAL_CHAR;
+                else
+                    CANVAS_AT(path_x, path_y) = GRAPHITI_CONN_HTOV_CHAR;
+            }
+            else if(CANVAS_AT(path_x, path_y) == ' ' || CANVAS_AT(path_x, path_y) == GRAPHITI_CONN_VTOH_CHAR)
+            {
+                if(prev_x == path_x)
+                    CANVAS_AT(path_x, path_y) = GRAPHITI_CONN_VERTICAL_CHAR;
+                else
+                {
+                    if(path_x == prev_x && prev_y != pprev_y)
+                        CANVAS_AT(pprev_x, pprev_y) = GRAPHITI_CONN_VTOH_CHAR;
+
+                    CANVAS_AT(path_x, path_y) = GRAPHITI_CONN_HORIZONTAL_CHAR;
+                }
+            }
+
+            path_x = prev_x;
+            path_y = prev_y;
+
+            if((path_x == start_x && path_y == start_y + 1))
+                break;
+
+            ppprev_x = pprev_x;
+            ppprev_y = pprev_y;
+
+            pprev_x = prev_x;
+            pprev_y = prev_y;
+        }
+
+        if(pprev_x != start_x)
+            CANVAS_AT(start_x, start_y + 1) = GRAPHITI_CONN_VTOH_CHAR;
+        else
+            CANVAS_AT(start_x, start_y + 1) = GRAPHITI_CONN_VERTICAL_CHAR;
+    }
+
+    GRAPHITI_FREE(came_from);
+    GRAPHITI_FREE(closed_list);
+
+    #undef CANVAS_AT
+    #undef MAX_PATH_NODES
 }
 
 void graphiti_print_ascii(GraphitiGraph* graph)
 {
     u32 canvas_sz = graph->width * graph->height;
 
-    char* canvas = (char*)malloc(canvas_sz * sizeof(char));
+    char* canvas = (char*)GRAPHITI_MALLOC(canvas_sz * sizeof(char));
 
 #define DRAW_AT(x, y, c) canvas[(y) * graph->width + (x)] = (c)
 
@@ -866,25 +1191,25 @@ void graphiti_print_ascii(GraphitiGraph* graph)
         u32 width = graphiti_node_get_width(current);
         u32 height = graphiti_node_get_height(current);
 
-        DRAW_AT(x, y, '+');
+        DRAW_AT(x, y, GRAPHITI_NODE_CORNER_CHAR);
 
         for(u32 j = 1; j < width - 1; j++)
-            DRAW_AT(x + j, y, '-');
+            DRAW_AT(x + j, y, GRAPHITI_NODE_HORIZONTAL_CHAR);
 
-        DRAW_AT(x + width - 1, y, '+');
+        DRAW_AT(x + width - 1, y, GRAPHITI_NODE_CORNER_CHAR);
 
         for(u32 j = 1; j < height - 1; j++)
-            DRAW_AT(x, y + j, '|');
+            DRAW_AT(x, y + j, GRAPHITI_NODE_VERTICAL_CHAR);
 
-        DRAW_AT(x, y + height - 1, '+');
+        DRAW_AT(x, y + height - 1, GRAPHITI_NODE_CORNER_CHAR);
 
         for(u32 j = 1; j < width - 1; j++)
-            DRAW_AT(x + j, y + height - 1, '-');
+            DRAW_AT(x + j, y + height - 1, GRAPHITI_NODE_HORIZONTAL_CHAR);
 
-        DRAW_AT(x + width - 1, y + height - 1, '+');
+        DRAW_AT(x + width - 1, y + height - 1, GRAPHITI_NODE_CORNER_CHAR);
 
         for(u32 j = 1; j < height - 1; j++)
-            DRAW_AT(x + width - 1, y + j, '|');
+            DRAW_AT(x + width - 1, y + j, GRAPHITI_NODE_VERTICAL_CHAR);
 
         for(u32 j = 0; j < current->content_height; j++)
         {
@@ -928,13 +1253,15 @@ void graphiti_print_ascii(GraphitiGraph* graph)
             }
 
             u32 input_x = graphiti_node_get_input_x(out_node, input);
-            u32 y_dist = graphiti_node_get_inputs_y(out_node) - outputs_y;
+            u32 input_y = graphiti_node_get_inputs_y(out_node);
 
-            if(output_x == input_x)
-            {
-                for(u32 yy = 1; yy < y_dist; yy++)
-                    DRAW_AT(input_x, outputs_y + yy, '|');
-            }
+            graphiti_draw_connection(canvas,
+                                     graph->width,
+                                     graph->height,
+                                     output_x,
+                                     outputs_y,
+                                     input_x,
+                                     input_y - 1);
         }
     }
 
@@ -945,7 +1272,7 @@ void graphiti_print_ascii(GraphitiGraph* graph)
         printf("%.*s\n", graph->width, current);
     }
 
-    free(canvas);
+    GRAPHITI_FREE(canvas);
 
 #undef DRAW_AT
 

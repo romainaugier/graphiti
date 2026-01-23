@@ -39,21 +39,21 @@ int main()
 Current output (non-straight lines are being worked at the moment).
 ```
 
- +-----+   +-----+
+ =-----=   =-----=
  |Start|   |Other|
- +--v--+   |Start|
-           +--v--+
-
-
-
-     +-v-v--+
+ =--v--=   |Start|
+    '---   =--v--=
+       |      |
+       |      |
+       | ,----|
+     =-v-v--=
      |Middle|
-     +---v--+
+     =---v--=
          |
          |
          |
-       +-v-+
+       =-v-=
        |End|
-       +---+
+       =---=
 
 ```
