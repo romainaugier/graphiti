@@ -2,8 +2,14 @@
 # Copyright (c) 2025 - Present Romain Augier
 # All rights reserved.
 
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64|i.86)$")
+    set(GRAPHITI_X86 ON)
+else()
+    set(GRAPHITI_X86 OFF)
+endif()
+
 function(set_target_options target_name)
-    if(CMAKE_C_COMPILER_ID STREQUAL "Clang")
+    if(CMAKE_C_COMPILER_ID MATCHES "Clang")
         if(${ADDRSAN})
             target_compile_options(${target_name} PRIVATE $<$<CONFIG:Debug,RelWithDebInfo>:-fsanitize=address>)
             target_link_options(${target_name} PRIVATE $<$<CONFIG:Debug,RelWithDebInfo>:-fsanitize=address>)
@@ -24,10 +30,14 @@ function(set_target_options target_name)
             target_link_options(${target_name} PRIVATE $<$<CONFIG:Debug,RelWithDebInfo>:-fsanitize=thread>)
         endif()
 
-        set(COMPILE_OPTIONS -D_FORTIFY_SOURCES=2 -pipe -Wall -pedantic-errors $<$<CONFIG:Release,RelWithDebInfo>:-O3 -ftree-vectorizer-verbose=2> -mveclibabi=svml -mavx2 -mfma)
+        set(COMPILE_OPTIONS -D_FORTIFY_SOURCES=2 -pipe -Wall -pedantic-errors $<$<CONFIG:Release,RelWithDebInfo>:-O3>)
+
+        if(GRAPHITI_X86)
+            list(APPEND COMPILE_OPTIONS -mavx2 -mfma)
+        endif()
 
         target_compile_options(${target_name} PRIVATE ${COMPILE_OPTIONS})
-    elseif (CMAKE_C_COMPILER_ID STREQUAL "GNU")
+    elseif(CMAKE_C_COMPILER_ID STREQUAL "GNU")
         if(${ADDRSAN})
             target_compile_options(${target_name} PRIVATE $<$<CONFIG:Debug,RelWithDebInfo>:-fsanitize=address>)
             target_link_options(${target_name} PRIVATE $<$<CONFIG:Debug,RelWithDebInfo>:-fsanitize=address>)
@@ -48,12 +58,19 @@ function(set_target_options target_name)
             target_link_options(${target_name} PRIVATE $<$<CONFIG:Debug,RelWithDebInfo>:-fsanitize=thread>)
         endif()
 
-        set(COMPILE_OPTIONS -D_FORTIFY_SOURCES=2 -pipe -Wall -pedantic-errors -rdynamic $<$<CONFIG:Release,RelWithDebInfo>:-O3 -ftree-vectorizer-verbose=2> -mveclibabi=svml -mavx2 -mfma)
+        set(COMPILE_OPTIONS -D_FORTIFY_SOURCES=2 -pipe -Wall -pedantic-errors -rdynamic $<$<CONFIG:Release,RelWithDebInfo>:-O3 -ftree-vectorizer-verbose=2>)
+
+        if(GRAPHITI_X86)
+            list(APPEND COMPILE_OPTIONS -mveclibabi=svml -mavx2 -mfma)
+        endif()
 
         target_compile_options(${target_name} PRIVATE ${COMPILE_OPTIONS})
-    elseif (CMAKE_C_COMPILER_ID STREQUAL "Intel")
-    elseif (CMAKE_C_COMPILER_ID STREQUAL "MSVC")
-        include(find_avx)
+    elseif(CMAKE_C_COMPILER_ID STREQUAL "Intel")
+        message(FATAL_ERROR "Intel C Compiler is not supported")
+    elseif(CMAKE_C_COMPILER_ID STREQUAL "MSVC")
+        if(GRAPHITI_X86)
+            include(find_avx)
+        endif()
 
         if(${ADDRSAN})
             target_compile_options(${target_name} PRIVATE $<$<CONFIG:Debug,RelWithDebInfo>:/fsanitize=address>)

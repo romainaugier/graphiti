@@ -6,11 +6,12 @@
 
 cmake_minimum_required(VERSION 3.15)
 
-project(graphiti)
+project(graphiti VERSION 0.1.0 LANGUAGES C)
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_SOURCE_DIR}/cmake")
 
 option(RUN_TESTS "Build and run tests for graphiti library" ON)
+option(BUILD_PYTHON "Build the graphiti Python bindings" OFF)
 option(ADDRSAN "Use address sanitizer when building and running tests" ON)
 option(LEAKSAN "Use leak sanitizer when building and running tests" OFF)
 option(UBSAN "Use ub sanitizer when building and running tests" OFF)
@@ -39,4 +40,10 @@ if(RUN_TESTS)
     endif()
 
     add_subdirectory(tests)
+endif()
+
+if(BUILD_PYTHON OR SKBUILD)
+    message(STATUS "Building graphiti Python bindings")
+    enable_language(CXX)
+    add_subdirectory(python)
 endif()

@@ -1,12 +1,23 @@
 # graphiti
 
+[![Tests](https://github.com/romainaugier/graphiti/actions/workflows/tests.yml/badge.svg?branch=dev)](https://github.com/romainaugier/graphiti/actions/workflows/tests.yml)
+[![PyPI](https://img.shields.io/pypi/v/graphiti-ascii)](https://pypi.org/project/graphiti-ascii/)
+
 ## Disclaimer
 
 This is a work-in-progress so not everything works as expected and might break.
 
-graphiti is a simple header-only C99 library to print ascii graphs, inspired by radare2 ascii graphs.
+graphiti is a simple header-only C99 library to print and explore ascii graphs in the terminal, inspired by radare2 ascii graphs.
 
-For now, only acyclic graphs are supported. A sanitization pass is planned to add support for graph containing cycles to be printed.
+## Features
+
+- Sugiyama-style layered layout (cycle removal, layering, crossing reduction, coordinate assignment, orthogonal edge routing)
+- Top-down or left-right layouts (`GraphitiOptions::direction`)
+- Cycles and self loops are supported, back edges are drawn with `^` (top-down) or `<` (left-right) arrows
+- Node contents are copied into a single string arena owned by the graph
+- Interactive terminal view with vim-like navigation (`graphiti_graph_show`)
+
+## Usage
 
 ```c
 #define GRAPHITI_IMPLEMENTATION
@@ -33,6 +44,7 @@ int main(void)
     graphiti_connect_nodes(graph, b2, merge);
     graphiti_connect_nodes(graph, merge, c1);
     graphiti_connect_nodes(graph, c1, end);
+    graphiti_connect_nodes(graph, c1, a1);
 
     GraphitiOptions options;
     graphiti_default_options(&options);
@@ -45,41 +57,110 @@ int main(void)
 }
 ```
 
-Current output (non-straight lines are being worked at the moment).
+Output:
+
 ```
-                                
-           =-----=              
-           |Start|              
-           =v-v--=              
-            | '-------,         
-            |         |         
-       ,----'         |         
- =-----v----=   =-----v----=    
- |Process A1|   |Process B1|    
- =-----v----=   =-----v----=    
-       |              |         
-       |              |         
-       |              |         
- =-----v----=   =-----v----=    
- |Process A2|   |Process B2|    
- =-----v----=   =-----v----=    
-       '---,          |         
-           |          |         
-           |  ,-------'         
-        =--v--v-----=           
-        |Merge Point|           
-        =-----v-----=           
-              |                 
-              |                 
-              |                 
-        =-----v----=            
-        |Validation|            
-        =-----v----=            
-              |                 
-              |                 
-              |                 
-            =-v-=               
-            |End|               
-            =---=               
-                                
+                 =-----=
+                 |Start|
+                 =-+-+-=
+                   | |
+            ,------' '-----,
+            |              |
+       =----v-----=   =----v-----=
+       |Process A1|   |Process B1|
+       =---+-^----=   =----+-----=
+           | |             |
+      ,----' '--,          |
+      |         |          |
+ =----v-----=   |     =----v-----=
+ |Process A2|   |     |Process B2|
+ =----+-----=   |     =----+-----=
+      |         |          |
+      ',        '-,        |
+       | ,--------+--------'
+       | |        |
+  =----v-v----=   |
+  |Merge Point|   |
+  =-----+-----=   |
+        |         |
+        '----, ,--'
+             | |
+         =---v-+----=
+         |Validation|
+         =----+-----=
+              |
+              |
+              |
+            =-v-=
+            |End|
+            =---=
 ```
+
+With `options.direction = GraphitiDirection_LeftRight` and `options.y_spacing = 1`:
+
+```
+                                          =-----------=
+                          =----------= ,-->           |
+           =----------= ,->Process A2+-'  |Merge Point+-, =----------=
+           |          +-' =----------=  ,->           | '->          |   =---=
+         ,->Process A1|                 | =-----------=   |Validation+--->End|
+ =-----= | |          <----------------,|               ,-+          |   =---=
+ |     +-' =----------=                '+---------------' =----------=
+ |Start|                                |
+ |     +-, =----------=   =----------=  |
+ =-----= '->Process B1+--->Process B2+--'
+           =----------=   =----------=
+```
+
+## Interactive view
+
+`graphiti_graph_show(graph, &options)` opens a full screen view of the graph in the terminal (it falls back to `graphiti_print_graph` when stdin/stdout is not a terminal).
+
+| Key | Action |
+| --- | --- |
+| `h` `j` `k` `l` | Move to the neighbour node on the left/down/up/right |
+| `n` / `p` | Follow the first output/input edge of the current node |
+| `g` / `G` | Go to the first/last node |
+| `q` | Quit |
+
+Define `GRAPHITI_NO_TUI` before including the implementation to compile without the terminal code.
+
+## Python
+
+```
+pip install graphiti-ascii
+```
+
+```python
+import graphiti
+
+graph = graphiti.Graph()
+start = graph.add_node("Start")
+loop = graph.add_node("Loop")
+end = graph.add_node("End")
+
+graph.connect(start, loop)
+graph.connect(loop, loop)
+graph.connect(loop, end)
+
+print(graph.render())
+graph.show(graphiti.Options(direction=graphiti.Direction.LEFT_RIGHT))
+```
+
+To build from source, clone with the nanobind submodule:
+
+```
+git clone --recursive https://github.com/romainaugier/graphiti
+pip install ./graphiti
+```
+
+## Configuration macros
+
+- `GRAPHITI_MALLOC`, `GRAPHITI_REALLOC`, `GRAPHITI_FREE`: custom allocator
+- `GRAPHITI_ARENA_BLOCK_SIZE`: size of the string arena blocks (default 4096)
+- `GRAPHITI_ORDERING_ITERATIONS`: crossing reduction sweeps (default 24)
+- `GRAPHITI_POSITIONING_ITERATIONS`: coordinate assignment sweeps (default 8)
+
+## Releasing
+
+The version lives in `CMakeLists.txt` (`project(graphiti VERSION x.y.z)`) and is also used for the Python package. Every push to `main` checks whether the tag `vx.y.z` exists; if not, tests run, wheels are built and published to PyPI, and a GitHub release with `graphiti.h` attached is created.

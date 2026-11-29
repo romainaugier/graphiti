@@ -24,13 +24,9 @@ int main(void)
         nodes[i] = graphiti_add_node(graph, steps[i], strlen(steps[i]), false);
 
         if(i == 0)
-        {
             graphiti_connect_nodes(graph, prev, nodes[i]);
-        }
         else
-        {
             graphiti_connect_nodes(graph, nodes[i-1], nodes[i]);
-        }
     }
 
     GraphitiNodeID end = graphiti_add_node(graph, "Complete", 8, true);

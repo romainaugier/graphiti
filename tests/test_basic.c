@@ -6,7 +6,7 @@
 #define GRAPHITI_IMPLEMENTATION
 #include "graphiti.h"
 
-int main()
+int main(void)
 {
     GraphitiGraph* graph = graphiti_new_graph();
 

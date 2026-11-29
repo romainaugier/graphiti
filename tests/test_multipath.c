@@ -41,8 +41,7 @@ int main(void)
 
     graphiti_connect_nodes(graph, uat, deploy_prod);
     graphiti_connect_nodes(graph, uat, fix_issues);
-    /* TODO: add when cycles are allowed */
-    /* graphiti_connect_nodes(graph, fix_issues, test); */
+    graphiti_connect_nodes(graph, fix_issues, test);
 
     graphiti_connect_nodes(graph, deploy_prod, monitor);
     graphiti_connect_nodes(graph, monitor, end);

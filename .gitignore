@@ -4,3 +4,11 @@
 
 # Build files
 build
+
+# Python
+__pycache__
+*.egg-info
+dist
+*.so
+*.pyd
+.pytest_cache

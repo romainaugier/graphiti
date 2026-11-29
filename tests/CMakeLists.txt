@@ -18,18 +18,18 @@ foreach(TEST_FILE ${TEST_FILES})
 
 set_target_properties(${TEST_NAME} PROPERTIES C_STANDARD 99)
 
-    add_test(${TEST_NAME} ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/${TEST_NAME})
+    add_test(NAME ${TEST_NAME} COMMAND ${TEST_NAME})
 endforeach()
 
 # When building with address sanitizer on Windows, we need to copy the
 # clang asan dll to the runtime directory otherwise the dll can't be found
-if(CMAKE_C_COMPILER_ID STREQUAL "MSVC")
+if(CMAKE_C_COMPILER_ID STREQUAL "MSVC" AND ADDRSAN)
     get_filename_component(CL_DIR ${CMAKE_C_COMPILER} DIRECTORY)
 
-    set(ASAN_DLL_COPY_COMMAND
-        ${CMAKE_COMMAND} -E copy_if_different ${CL_DIR}/clang_rt.asan_dynamic-x86_64.dll $<TARGET_FILE_DIR:${TEST_NAME}>)
+    foreach(TEST_FILE ${TEST_FILES})
+        get_filename_component(TEST_NAME ${TEST_FILE} NAME_WLE)
 
-    add_custom_command(TARGET ${TEST_NAME} POST_BUILD
-                       COMMAND "$<$<BOOL:ADDRSAN>:${ASAN_DLL_COPY_COMMAND}>"
-                       COMMAND_EXPAND_LISTS)
+        add_custom_command(TARGET ${TEST_NAME} POST_BUILD
+                           COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CL_DIR}/clang_rt.asan_dynamic-x86_64.dll $<TARGET_FILE_DIR:${TEST_NAME}>)
+    endforeach()
 endif()
