@@ -13,7 +13,7 @@ graphiti is a simple header-only C99 library to print and explore ascii graphs i
 
 - Sugiyama-style layered layout (cycle removal, layering, crossing reduction, coordinate assignment, orthogonal edge routing)
 - Top-down or left-right layouts (`GraphitiOptions::direction`)
-- Cycles and self loops are supported, back edges are drawn with `^` (top-down) or `<` (left-right) arrows
+- Cycles and self loops are supported, back edges leave from the output side of a node and re-enter on the input side like any other edge
 - Node contents are copied into a single string arena owned by the graph
 - Interactive terminal view with vim-like navigation (`graphiti_graph_show`)
 
@@ -60,56 +60,57 @@ int main(void)
 Output:
 
 ```
-                 =-----=
-                 |Start|
-                 =-+-+-=
-                   | |
-            ,------' '-----,
-            |              |
-       =----v-----=   =----v-----=
-       |Process A1|   |Process B1|
-       =---+-^----=   =----+-----=
-           | |             |
-      ,----' '--,          |
-      |         |          |
- =----v-----=   |     =----v-----=
- |Process A2|   |     |Process B2|
- =----+-----=   |     =----+-----=
-      |         |          |
-      ',        '-,        |
-       | ,--------+--------'
+         =-----=
+         |Start|
+         =-+-+-=
+           | |
+     ,-----' '-----------,
+     | ,--------,        |
+     | |        |        |
+ =---v-v----=   |   =----v-----=
+ |Process A1|   |   |Process B1|
+ =----+-----=   |   =----+-----=
+      |         |        |
+      |         |        |
+      |         |        |
+ =----v-----=   |   =----v-----=
+ |Process A2|   |   |Process B2|
+ =----+-----=   |   =----+-----=
+      |         |        |
+      ',        '-,      |
+       | ,--------+------'
        | |        |
   =----v-v----=   |
   |Merge Point|   |
   =-----+-----=   |
         |         |
-        '----, ,--'
-             | |
-         =---v-+----=
-         |Validation|
-         =----+-----=
-              |
-              |
-              |
-            =-v-=
-            |End|
-            =---=
+        |         |
+        |         |
+   =----v-----=   |
+   |Validation|   |
+   =---+-+----=   |
+       | |        |
+       | '--------'
+       |
+     =-v-=
+     |End|
+     =---=
 ```
 
 With `options.direction = GraphitiDirection_LeftRight` and `options.y_spacing = 1`:
 
 ```
-                                          =-----------=
-                          =----------= ,-->           |
-           =----------= ,->Process A2+-'  |Merge Point+-, =----------=
-           |          +-' =----------=  ,->           | '->          |   =---=
-         ,->Process A1|                 | =-----------=   |Validation+--->End|
- =-----= | |          <----------------,|               ,-+          |   =---=
- |     +-' =----------=                '+---------------' =----------=
- |Start|                                |
- |     +-, =----------=   =----------=  |
- =-----= '->Process B1+--->Process B2+--'
-           =----------=   =----------=
+            =----------=
+         ,-->          |   =----------=    =-----------=   =----------=   =---=
+ =-----= |  |Process A1+--->Process A2+---->           |   |          +--->End|
+ |     +-',->          |   =----------=    |Merge Point+--->Validation|   =---=
+ |Start|  | =----------=                 ,->           |   |          +-,
+ |     +-,|                              | =-----------=   =----------= |
+ =-----= |'-----------------------------,|                              |
+         |                              '+------------------------------'
+         |  =----------=   =----------=  |
+         '-->Process B1+--->Process B2+--'
+            =----------=   =----------=
 ```
 
 ## Interactive view

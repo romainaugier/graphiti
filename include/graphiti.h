@@ -13,7 +13,7 @@
 
 /*
  * Sugiyama-style layered layout:
- *     1. cycle removal (backward edges inside strongly connected components are reversed)
+ *     1. cycle removal (backward edges inside strongly connected components become back edges)
  *     2. layering (longest path, sources pulled down to their children)
  *     3. dummy nodes insertion for edges spanning multiple layers
  *     4. crossing reduction (barycenter sweeps)
@@ -265,6 +265,9 @@ void graphiti_dbg(const char* msg, ...)
 #define GRAPHITI_REF_UP 0x1
 #define GRAPHITI_REF_DOWN 0x2
 
+#define GRAPHITI_SIDE_INPUT 0
+#define GRAPHITI_SIDE_OUTPUT 1
+
 /*************/
 /* Internals */
 
@@ -369,8 +372,6 @@ typedef struct {
     u32 y;
     u32 width;
     u32 height;
-
-    bool self_loop;
 } GraphitiNode;
 
 typedef struct {
@@ -397,6 +398,19 @@ typedef struct {
     u32 track;
 } GraphitiVEdge;
 
+/*
+ * A back edge leaves its source on the output side, climbs through a lane of dummies
+ * spanning the layers from its destination to its source, and enters its destination
+ * on the input side. A turn links a node to the end of a lane in the same layer.
+ * Back edge b owns turns 2 * b (input side) and 2 * b + 1 (output side)
+ */
+typedef struct {
+    u32 node;
+    u32 lane;
+    u32 node_off;
+    u32 track;
+} GraphitiTurn;
+
 typedef struct {
     GraphitiDirection direction;
     u32 x_padding;
@@ -410,6 +424,15 @@ typedef struct {
     GraphitiVEdge* vedges;
     u32 num_vedges;
 
+    GraphitiTurn* turns;
+    u32 num_turns;
+
+    /* Buckets are 2 * node + side and 2 * layer + side */
+    u32* node_turn_offsets;
+    u32* node_turn_items;
+    u32* layer_turn_offsets;
+    u32* layer_turn_items;
+
     u32* up_offsets;
     u32* up_items;
     u32* down_offsets;
@@ -421,10 +444,12 @@ typedef struct {
     u32* layer_items;
     u32* layer_start;
     u32* layer_size;
+
+    /* Channel l is before layer l, the last one is after the last layer */
     u32* channel_size;
     u32* channel_tracks;
 
-    bool* reversed;
+    bool* back;
 
     char* canvas;
     u32 canvas_width;
@@ -734,6 +759,11 @@ void graphiti_layout_free(GraphitiLayout* layout)
 {
     GRAPHITI_FREE(layout->vnodes);
     GRAPHITI_FREE(layout->vedges);
+    GRAPHITI_FREE(layout->turns);
+    GRAPHITI_FREE(layout->node_turn_offsets);
+    GRAPHITI_FREE(layout->node_turn_items);
+    GRAPHITI_FREE(layout->layer_turn_offsets);
+    GRAPHITI_FREE(layout->layer_turn_items);
     GRAPHITI_FREE(layout->up_offsets);
     GRAPHITI_FREE(layout->up_items);
     GRAPHITI_FREE(layout->down_offsets);
@@ -744,7 +774,7 @@ void graphiti_layout_free(GraphitiLayout* layout)
     GRAPHITI_FREE(layout->layer_size);
     GRAPHITI_FREE(layout->channel_size);
     GRAPHITI_FREE(layout->channel_tracks);
-    GRAPHITI_FREE(layout->reversed);
+    GRAPHITI_FREE(layout->back);
     GRAPHITI_FREE(layout->canvas);
     GRAPHITI_FREE(layout->text);
 
@@ -753,10 +783,11 @@ void graphiti_layout_free(GraphitiLayout* layout)
 
 /*
  * Edges inside a strongly connected component that point backward in the
- * BFS discovery order (from the sources) are reversed. This is acyclic by
- * construction and never touches edges that are not part of a cycle.
+ * BFS discovery order (from the sources) are back edges, as well as self loops.
+ * The remaining edges are acyclic by construction, and edges that are not part
+ * of a cycle are never back edges.
  */
-bool graphiti_layout_remove_cycles(GraphitiGraph* graph, bool* reversed)
+bool graphiti_layout_remove_cycles(GraphitiGraph* graph, bool* back)
 {
     u32 n = graph->num_nodes;
     u32 m = graph->num_edges;
@@ -919,9 +950,8 @@ bool graphiti_layout_remove_cycles(GraphitiGraph* graph, bool* reversed)
         {
             GraphitiEdge* edge = &graph->edges[e];
 
-            reversed[e] = edge->src != edge->dst &&
-                          scc[edge->src] == scc[edge->dst] &&
-                          discovery[edge->dst] < discovery[edge->src];
+            back[e] = scc[edge->src] == scc[edge->dst] &&
+                      discovery[edge->dst] <= discovery[edge->src];
         }
     }
 
@@ -943,7 +973,7 @@ bool graphiti_layout_remove_cycles(GraphitiGraph* graph, bool* reversed)
 }
 
 bool graphiti_layout_assign_layers(GraphitiGraph* graph,
-                                   const bool* reversed,
+                                   const bool* back,
                                    u32* layers,
                                    u32* num_layers)
 {
@@ -978,8 +1008,8 @@ bool graphiti_layout_assign_layers(GraphitiGraph* graph,
                 continue;
             }
 
-            keys[e] = reversed[e] ? edge->dst : edge->src;
-            targets[e] = reversed[e] ? edge->src : edge->dst;
+            keys[e] = back[e] ? edge->dst : edge->src;
+            targets[e] = back[e] ? edge->src : edge->dst;
             indegree[targets[e]]++;
             has_pred[targets[e]] = true;
         }
@@ -1070,28 +1100,41 @@ bool graphiti_layout_build(GraphitiGraph* graph,
 
     u32 num_vnodes = n;
     u32 num_vedges = 0;
+    u32 num_turns = 0;
 
     for(u32 e = 0; e < m; e++)
     {
         GraphitiEdge* edge = &graph->edges[e];
 
-        if(edge->src == edge->dst)
-            continue;
+        if(layout->back[e])
+        {
+            u32 span = layers[edge->src] - layers[edge->dst];
 
-        u32 a = layout->reversed[e] ? edge->dst : edge->src;
-        u32 b = layout->reversed[e] ? edge->src : edge->dst;
-        u32 span = layers[b] - layers[a];
+            num_vnodes += span + 1;
+            num_vedges += span;
+            num_turns += 2;
+        }
+        else
+        {
+            u32 span = layers[edge->dst] - layers[edge->src];
 
-        num_vnodes += span - 1;
-        num_vedges += span;
+            num_vnodes += span - 1;
+            num_vedges += span;
+        }
     }
 
     layout->num_vnodes = num_vnodes;
     layout->num_vedges = num_vedges;
+    layout->num_turns = num_turns;
     layout->num_layers = num_layers;
 
     layout->vnodes = (GraphitiVNode*)graphiti_alloc_zero((u64)num_vnodes * sizeof(GraphitiVNode));
     layout->vedges = (GraphitiVEdge*)graphiti_alloc_zero((u64)num_vedges * sizeof(GraphitiVEdge));
+    layout->turns = (GraphitiTurn*)graphiti_alloc_zero((u64)num_turns * sizeof(GraphitiTurn));
+    layout->node_turn_offsets = (u32*)graphiti_alloc_zero((2 * (u64)n + 1) * sizeof(u32));
+    layout->node_turn_items = (u32*)graphiti_alloc_zero((u64)num_turns * sizeof(u32));
+    layout->layer_turn_offsets = (u32*)graphiti_alloc_zero((2 * (u64)num_layers + 1) * sizeof(u32));
+    layout->layer_turn_items = (u32*)graphiti_alloc_zero((u64)num_turns * sizeof(u32));
     layout->up_offsets = (u32*)graphiti_alloc_zero(((u64)num_vnodes + 1) * sizeof(u32));
     layout->up_items = (u32*)graphiti_alloc_zero((u64)num_vedges * sizeof(u32));
     layout->down_offsets = (u32*)graphiti_alloc_zero(((u64)num_vnodes + 1) * sizeof(u32));
@@ -1100,16 +1143,19 @@ bool graphiti_layout_build(GraphitiGraph* graph,
     layout->layer_items = (u32*)graphiti_alloc_zero((u64)num_vnodes * sizeof(u32));
     layout->layer_start = (u32*)graphiti_alloc_zero((u64)num_layers * sizeof(u32));
     layout->layer_size = (u32*)graphiti_alloc_zero((u64)num_layers * sizeof(u32));
-    layout->channel_size = (u32*)graphiti_alloc_zero((u64)num_layers * sizeof(u32));
-    layout->channel_tracks = (u32*)graphiti_alloc_zero((u64)num_layers * sizeof(u32));
+    layout->channel_size = (u32*)graphiti_alloc_zero(((u64)num_layers + 1) * sizeof(u32));
+    layout->channel_tracks = (u32*)graphiti_alloc_zero(((u64)num_layers + 1) * sizeof(u32));
 
-    u32* keys = (u32*)graphiti_alloc_zero((u64)num_vedges * sizeof(u32));
+    u32* keys = (u32*)graphiti_alloc_zero((u64)GRAPHITI_MAX(num_vedges, num_turns) * sizeof(u32));
     u32* fill = (u32*)graphiti_alloc_zero((u64)num_layers * sizeof(u32));
     u32* stack_nodes = (u32*)graphiti_alloc_zero((u64)num_vnodes * sizeof(u32));
     u32* stack_cursors = (u32*)graphiti_alloc_zero((u64)num_vnodes * sizeof(u32));
     bool* visited = (bool*)graphiti_alloc_zero((u64)num_vnodes * sizeof(bool));
 
     bool success = layout->vnodes != NULL && layout->vedges != NULL &&
+                   layout->turns != NULL &&
+                   layout->node_turn_offsets != NULL && layout->node_turn_items != NULL &&
+                   layout->layer_turn_offsets != NULL && layout->layer_turn_items != NULL &&
                    layout->up_offsets != NULL && layout->up_items != NULL &&
                    layout->down_offsets != NULL && layout->down_items != NULL &&
                    layout->layer_offsets != NULL && layout->layer_items != NULL &&
@@ -1125,19 +1171,43 @@ bool graphiti_layout_build(GraphitiGraph* graph,
 
         u32 nv = n;
         u32 ne = 0;
+        u32 nt = 0;
 
         for(u32 e = 0; e < m; e++)
         {
             GraphitiEdge* edge = &graph->edges[e];
 
-            if(edge->src == edge->dst)
+            if(layout->back[e])
+            {
+                layout->turns[nt].node = edge->dst;
+                layout->turns[nt].lane = nv;
+                nt++;
+
+                for(u32 l = layers[edge->dst]; l <= layers[edge->src]; l++)
+                {
+                    layout->vnodes[nv].layer = l;
+
+                    if(l > layers[edge->dst])
+                    {
+                        layout->vedges[ne].src = nv - 1;
+                        layout->vedges[ne].dst = nv;
+                        layout->vedges[ne].edge = e;
+                        ne++;
+                    }
+
+                    nv++;
+                }
+
+                layout->turns[nt].node = edge->src;
+                layout->turns[nt].lane = nv - 1;
+                nt++;
+
                 continue;
+            }
 
-            u32 a = layout->reversed[e] ? edge->dst : edge->src;
-            u32 b = layout->reversed[e] ? edge->src : edge->dst;
-            u32 prev = a;
+            u32 prev = edge->src;
 
-            for(u32 l = layers[a] + 1; l < layers[b]; l++)
+            for(u32 l = layers[edge->src] + 1; l < layers[edge->dst]; l++)
             {
                 layout->vnodes[nv].layer = l;
                 layout->vedges[ne].src = prev;
@@ -1148,7 +1218,7 @@ bool graphiti_layout_build(GraphitiGraph* graph,
             }
 
             layout->vedges[ne].src = prev;
-            layout->vedges[ne].dst = b;
+            layout->vedges[ne].dst = edge->dst;
             layout->vedges[ne].edge = e;
             ne++;
         }
@@ -1163,6 +1233,16 @@ bool graphiti_layout_build(GraphitiGraph* graph,
 
         graphiti_csr_build(num_vnodes, num_vedges, keys, layout->down_offsets, layout->down_items);
 
+        for(u32 t = 0; t < num_turns; t++)
+            keys[t] = 2 * layout->turns[t].node + (t & 1);
+
+        graphiti_csr_build(2 * n, num_turns, keys, layout->node_turn_offsets, layout->node_turn_items);
+
+        for(u32 t = 0; t < num_turns; t++)
+            keys[t] = 2 * layers[layout->turns[t].node] + (t & 1);
+
+        graphiti_csr_build(2 * num_layers, num_turns, keys, layout->layer_turn_offsets, layout->layer_turn_items);
+
         for(u32 v = 0; v < num_vnodes; v++)
             layout->layer_offsets[layout->vnodes[v].layer + 1]++;
 
@@ -1173,7 +1253,7 @@ bool graphiti_layout_build(GraphitiGraph* graph,
             fill[l] = layout->layer_offsets[l];
         }
 
-        /* Initial ordering follows a DFS from the roots */
+        /* Initial ordering follows a DFS from the roots, lanes come right after the subtree they loop on */
         for(u32 pass = 0; pass < 2; pass++)
         {
             for(u32 root = 0; root < num_vnodes; root++)
@@ -1208,6 +1288,22 @@ bool graphiti_layout_build(GraphitiGraph* graph,
                     else
                     {
                         sp--;
+
+                        if(v >= n)
+                            continue;
+
+                        u32 side = 2 * v + GRAPHITI_SIDE_INPUT;
+
+                        for(u32 i = layout->node_turn_offsets[side]; i < layout->node_turn_offsets[side + 1]; i++)
+                        {
+                            u32 t = layout->node_turn_items[i];
+
+                            for(u32 w = layout->turns[t].lane; w <= layout->turns[t + 1].lane; w++)
+                            {
+                                visited[w] = true;
+                                layout->layer_items[fill[layout->vnodes[w].layer]++] = w;
+                            }
+                        }
                     }
                 }
             }
@@ -1303,12 +1399,65 @@ u64 graphiti_layout_count_crossings(GraphitiLayout* layout, u32 layer, u64* keys
     return crossings;
 }
 
+u64 graphiti_layout_count_turn_crossings(GraphitiLayout* layout, u32 layer, u32 side, u64* degrees)
+{
+    u32 begin = layout->layer_turn_offsets[2 * layer + side];
+    u32 end = layout->layer_turn_offsets[2 * layer + side + 1];
+
+    if(begin == end)
+        return 0;
+
+    const u32* offsets = side == GRAPHITI_SIDE_INPUT ? layout->up_offsets : layout->down_offsets;
+    u32 first = layout->layer_offsets[layer];
+    u32 count = layout->layer_offsets[layer + 1] - first;
+
+    degrees[0] = 0;
+
+    for(u32 i = 0; i < count; i++)
+    {
+        u32 v = layout->layer_items[first + i];
+        degrees[i + 1] = degrees[i] + offsets[v + 1] - offsets[v];
+    }
+
+    u64 crossings = 0;
+
+    for(u32 i = begin; i < end; i++)
+    {
+        GraphitiTurn* turn = &layout->turns[layout->layer_turn_items[i]];
+        u32 a = layout->vnodes[turn->node].order;
+        u32 b = layout->vnodes[turn->lane].order;
+        u32 lo = GRAPHITI_MIN(a, b);
+        u32 hi = GRAPHITI_MAX(a, b);
+
+        crossings += degrees[hi] - degrees[lo + 1];
+
+        for(u32 j = begin; j < end; j++)
+        {
+            GraphitiTurn* other = &layout->turns[layout->layer_turn_items[j]];
+            u32 c = layout->vnodes[other->node].order;
+            u32 d = layout->vnodes[other->lane].order;
+            u32 other_lo = GRAPHITI_MIN(c, d);
+            u32 other_hi = GRAPHITI_MAX(c, d);
+
+            crossings += lo < other_lo && other_lo < hi && hi < other_hi;
+        }
+    }
+
+    return crossings;
+}
+
 u64 graphiti_layout_total_crossings(GraphitiLayout* layout, u64* keys, u64* tree)
 {
     u64 total = 0;
 
     for(u32 l = 0; l + 1 < layout->num_layers; l++)
         total += graphiti_layout_count_crossings(layout, l, keys, tree);
+
+    for(u32 l = 0; l < layout->num_layers && layout->num_turns > 0; l++)
+    {
+        total += graphiti_layout_count_turn_crossings(layout, l, GRAPHITI_SIDE_INPUT, tree);
+        total += graphiti_layout_count_turn_crossings(layout, l, GRAPHITI_SIDE_OUTPUT, tree);
+    }
 
     return total;
 }
@@ -1338,6 +1487,18 @@ void graphiti_layout_sort_layer(GraphitiLayout* layout, u32 layer, u32 ref, Grap
         items[i].key = num > 0 ? sum / (double)num : (double)i;
         items[i].tie = i;
         items[i].vnode = v;
+    }
+
+    const u32* offsets = ref == GRAPHITI_REF_UP ? layout->up_offsets : layout->down_offsets;
+
+    for(u32 i = layout->layer_turn_offsets[2 * layer]; i < layout->layer_turn_offsets[2 * layer + 2]; i++)
+    {
+        GraphitiTurn* turn = &layout->turns[layout->layer_turn_items[i]];
+        GraphitiOrderItem* lane = &items[layout->vnodes[turn->lane].order];
+        double node_key = items[layout->vnodes[turn->node].order].key;
+        bool linked = offsets[turn->lane] != offsets[turn->lane + 1];
+
+        lane->key = linked ? (lane->key + node_key) * 0.5 : node_key;
     }
 
     qsort(items, count, sizeof(GraphitiOrderItem), graphiti_order_item_cmp);
@@ -1442,6 +1603,49 @@ void graphiti_sort_vedges(GraphitiLayout* layout, u32* items, u32 count, bool by
     }
 }
 
+/* Farthest lanes get the innermost ports so turns are nested, returns the number of turns going to the left */
+u32 graphiti_sort_turns(GraphitiLayout* layout, u32 node, u32 side, u32* num_turns)
+{
+    u32* items = layout->node_turn_items + layout->node_turn_offsets[2 * node + side];
+    u32 count = layout->node_turn_offsets[2 * node + side + 1] - layout->node_turn_offsets[2 * node + side];
+    u32 num_left = 0;
+
+    for(u32 i = 0; i < count; i++)
+    {
+        u32 current = items[i];
+        u32 order = layout->vnodes[layout->turns[current].lane].order;
+        u32 j = i;
+
+        for(; j > 0 && layout->vnodes[layout->turns[items[j - 1]].lane].order < order; j--)
+            items[j] = items[j - 1];
+
+        items[j] = current;
+        num_left += order < layout->vnodes[node].order;
+    }
+
+    *num_turns = count;
+
+    return num_left;
+}
+
+void graphiti_layout_turn_ports(GraphitiLayout* layout,
+                                u32 node,
+                                u32 side,
+                                u32 ports_side,
+                                u32 num_edges,
+                                u32 num_turns,
+                                u32 num_left)
+{
+    u32* items = layout->node_turn_items + layout->node_turn_offsets[2 * node + side];
+    u32 num_right = num_turns - num_left;
+
+    for(u32 i = 0; i < num_turns; i++)
+    {
+        u32 port = i < num_right ? num_left + num_edges + i : i - num_right;
+        layout->turns[items[i]].node_off = graphiti_port_offset(ports_side, num_edges + num_turns, port);
+    }
+}
+
 void graphiti_layout_sizes(GraphitiGraph* graph)
 {
     GraphitiLayout* layout = &graph->layout;
@@ -1464,7 +1668,11 @@ void graphiti_layout_sizes(GraphitiGraph* graph)
         u32 num_ups = layout->up_offsets[v + 1] - layout->up_offsets[v];
         u32* downs = layout->down_items + layout->down_offsets[v];
         u32 num_downs = layout->down_offsets[v + 1] - layout->down_offsets[v];
-        u32 ports_extent = 2 * GRAPHITI_MAX(num_ups, num_downs) + 1;
+        u32 up_turns;
+        u32 down_turns;
+        u32 up_left = graphiti_sort_turns(layout, v, GRAPHITI_SIDE_INPUT, &up_turns);
+        u32 down_left = graphiti_sort_turns(layout, v, GRAPHITI_SIDE_OUTPUT, &down_turns);
+        u32 ports_extent = 2 * GRAPHITI_MAX(num_ups + up_turns, num_downs + down_turns) + 1;
 
         node->width = GRAPHITI_MAX(node->content_width + 2, 3);
         node->height = GRAPHITI_MAX(node->content_height + 2, 3);
@@ -1472,21 +1680,13 @@ void graphiti_layout_sizes(GraphitiGraph* graph)
         if(top_down)
         {
             node->width = GRAPHITI_MAX(node->width, ports_extent);
-
-            if(node->self_loop)
-                node->height = GRAPHITI_MAX(node->height, 4);
-
-            vnode->extent = node->width + (node->self_loop ? 2 : 0);
+            vnode->extent = node->width;
             vnode->layer_extent = node->height;
         }
         else
         {
             node->height = GRAPHITI_MAX(node->height, ports_extent);
-
-            if(node->self_loop)
-                node->width = GRAPHITI_MAX(node->width, 4);
-
-            vnode->extent = node->height + (node->self_loop ? 1 : 0);
+            vnode->extent = node->height;
             vnode->layer_extent = node->width;
         }
 
@@ -1496,10 +1696,13 @@ void graphiti_layout_sizes(GraphitiGraph* graph)
         graphiti_sort_vedges(layout, ups, num_ups, false);
 
         for(u32 i = 0; i < num_downs; i++)
-            layout->vedges[downs[i]].src_off = graphiti_port_offset(ports_side, num_downs, i);
+            layout->vedges[downs[i]].src_off = graphiti_port_offset(ports_side, num_downs + down_turns, down_left + i);
 
         for(u32 i = 0; i < num_ups; i++)
-            layout->vedges[ups[i]].dst_off = graphiti_port_offset(ports_side, num_ups, i);
+            layout->vedges[ups[i]].dst_off = graphiti_port_offset(ports_side, num_ups + up_turns, up_left + i);
+
+        graphiti_layout_turn_ports(layout, v, GRAPHITI_SIDE_INPUT, ports_side, num_ups, up_turns, up_left);
+        graphiti_layout_turn_ports(layout, v, GRAPHITI_SIDE_OUTPUT, ports_side, num_downs, down_turns, down_left);
     }
 }
 
@@ -1591,6 +1794,17 @@ void graphiti_layout_place_layer(GraphitiLayout* layout,
         s->offset[i] = offset;
         s->target[i] = sum / weight - offset;
         s->weight[i] = weight;
+    }
+
+    for(u32 i = layout->layer_turn_offsets[2 * layer]; i < layout->layer_turn_offsets[2 * layer + 2]; i++)
+    {
+        GraphitiTurn* turn = &layout->turns[layout->layer_turn_items[i]];
+        u32 node = layout->vnodes[turn->node].order;
+        u32 lane = layout->vnodes[turn->lane].order;
+        double weight = s->weight[lane] + 1.0;
+
+        s->target[lane] = (s->target[lane] * s->weight[lane] + s->target[node]) / weight;
+        s->weight[lane] = weight;
     }
 
     u32 num_blocks = 0;
@@ -1697,8 +1911,15 @@ typedef struct {
     i64 hi;
     i64 key;
     u32 group;
-    u32 vedge;
+    u32 track;
+    u32* out_track;
 } GraphitiInterval;
+
+/* Output side turns go above everything they overlap with, input side turns below */
+#define GRAPHITI_GROUP_OUTPUT_TURN 0
+#define GRAPHITI_GROUP_RIGHT 1
+#define GRAPHITI_GROUP_LEFT 2
+#define GRAPHITI_GROUP_INPUT_TURN 3
 
 int graphiti_interval_cmp(const void* lhs, const void* rhs)
 {
@@ -1708,7 +1929,10 @@ int graphiti_interval_cmp(const void* lhs, const void* rhs)
     if(a->group != b->group)
         return a->group < b->group ? -1 : 1;
 
-    return a->key < b->key ? -1 : (a->key > b->key ? 1 : 0);
+    if(a->key != b->key)
+        return a->key < b->key ? -1 : 1;
+
+    return a->lo < b->lo ? -1 : (a->lo > b->lo ? 1 : 0);
 }
 
 i64 graphiti_vedge_src_coord(GraphitiLayout* layout, GraphitiVEdge* vedge)
@@ -1721,93 +1945,152 @@ i64 graphiti_vedge_dst_coord(GraphitiLayout* layout, GraphitiVEdge* vedge)
     return layout->vnodes[vedge->dst].pos + (i64)vedge->dst_off;
 }
 
+i64 graphiti_turn_node_coord(GraphitiLayout* layout, GraphitiTurn* turn)
+{
+    return layout->vnodes[turn->node].pos + (i64)turn->node_off;
+}
+
+u32 graphiti_layout_turn_intervals(GraphitiLayout* layout,
+                                   u32 layer,
+                                   u32 side,
+                                   GraphitiInterval* intervals)
+{
+    u32 count = 0;
+
+    for(u32 i = layout->layer_turn_offsets[2 * layer + side]; i < layout->layer_turn_offsets[2 * layer + side + 1]; i++)
+    {
+        GraphitiTurn* turn = &layout->turns[layout->layer_turn_items[i]];
+        i64 a = graphiti_turn_node_coord(layout, turn);
+        i64 b = layout->vnodes[turn->lane].pos;
+        i64 length = a < b ? b - a : a - b;
+
+        intervals[count].lo = GRAPHITI_MIN(a, b);
+        intervals[count].hi = GRAPHITI_MAX(a, b);
+        intervals[count].group = side == GRAPHITI_SIDE_OUTPUT ? GRAPHITI_GROUP_OUTPUT_TURN : GRAPHITI_GROUP_INPUT_TURN;
+        intervals[count].key = side == GRAPHITI_SIDE_OUTPUT ? length : -length;
+        intervals[count].out_track = &turn->track;
+        count++;
+    }
+
+    return count;
+}
+
+u32 graphiti_assign_tracks(GraphitiInterval* intervals, u32 count)
+{
+    qsort(intervals, count, sizeof(GraphitiInterval), graphiti_interval_cmp);
+
+    u32 num_tracks = 0;
+
+    for(u32 i = 0; i < count; i++)
+    {
+        GraphitiInterval* current = &intervals[i];
+        u32 track = 0;
+
+        for(u32 k = 0; k < i; k++)
+        {
+            GraphitiInterval* other = &intervals[k];
+
+            if((other->group == GRAPHITI_GROUP_OUTPUT_TURN || current->group == GRAPHITI_GROUP_INPUT_TURN) &&
+               current->hi + 1 >= other->lo && other->hi + 1 >= current->lo)
+                track = GRAPHITI_MAX(track, other->track + 1);
+        }
+
+        for(;;)
+        {
+            bool free_track = true;
+
+            for(u32 k = 0; k < i && free_track; k++)
+            {
+                if(intervals[k].track != track)
+                    continue;
+
+                free_track = current->hi + 1 < intervals[k].lo ||
+                             intervals[k].hi + 1 < current->lo;
+            }
+
+            if(free_track)
+                break;
+
+            track++;
+        }
+
+        current->track = track;
+        *current->out_track = track;
+        num_tracks = GRAPHITI_MAX(num_tracks, track + 1);
+    }
+
+    return num_tracks;
+}
+
 bool graphiti_layout_route(GraphitiLayout* layout, u32 layer_spacing)
 {
-    GraphitiInterval* intervals = (GraphitiInterval*)graphiti_alloc_zero((u64)layout->num_vedges * sizeof(GraphitiInterval));
+    u64 max_intervals = (u64)layout->num_vedges + layout->num_turns;
+    GraphitiInterval* intervals = (GraphitiInterval*)graphiti_alloc_zero(max_intervals * sizeof(GraphitiInterval));
 
     if(intervals == NULL)
         return false;
 
-    for(u32 l = 0; l < layout->num_layers; l++)
+    for(u32 c = 0; c <= layout->num_layers; c++)
     {
         u32 count = 0;
 
-        for(u32 i = layout->layer_offsets[l]; i < layout->layer_offsets[l + 1]; i++)
+        if(c < layout->num_layers)
+            count += graphiti_layout_turn_intervals(layout, c, GRAPHITI_SIDE_INPUT, intervals);
+
+        if(c > 0)
         {
-            u32 v = layout->layer_items[i];
+            u32 l = c - 1;
 
-            layout->layer_size[l] = GRAPHITI_MAX(layout->layer_size[l], layout->vnodes[v].layer_extent);
+            count += graphiti_layout_turn_intervals(layout, l, GRAPHITI_SIDE_OUTPUT, intervals + count);
 
-            for(u32 j = layout->down_offsets[v]; j < layout->down_offsets[v + 1]; j++)
+            for(u32 i = layout->layer_offsets[l]; i < layout->layer_offsets[l + 1]; i++)
             {
-                u32 e = layout->down_items[j];
-                GraphitiVEdge* vedge = &layout->vedges[e];
-                i64 a = graphiti_vedge_src_coord(layout, vedge);
-                i64 b = graphiti_vedge_dst_coord(layout, vedge);
+                u32 v = layout->layer_items[i];
 
-                vedge->track = GRAPHITI_NO_TRACK;
+                layout->layer_size[l] = GRAPHITI_MAX(layout->layer_size[l], layout->vnodes[v].layer_extent);
 
-                if(a == b)
-                    continue;
-
-                intervals[count].lo = GRAPHITI_MIN(a, b);
-                intervals[count].hi = GRAPHITI_MAX(a, b);
-                intervals[count].group = b > a ? 0 : 1;
-                intervals[count].key = b > a ? -a : a;
-                intervals[count].vedge = e;
-                count++;
-            }
-        }
-
-        layout->layer_size[l] = GRAPHITI_MAX(layout->layer_size[l], 1);
-
-        qsort(intervals, count, sizeof(GraphitiInterval), graphiti_interval_cmp);
-
-        u32 num_tracks = 0;
-
-        for(u32 i = 0; i < count; i++)
-        {
-            u32 track = 0;
-
-            for(;;)
-            {
-                bool free_track = true;
-
-                for(u32 k = 0; k < i && free_track; k++)
+                for(u32 j = layout->down_offsets[v]; j < layout->down_offsets[v + 1]; j++)
                 {
-                    if(layout->vedges[intervals[k].vedge].track != track)
+                    GraphitiVEdge* vedge = &layout->vedges[layout->down_items[j]];
+                    i64 a = graphiti_vedge_src_coord(layout, vedge);
+                    i64 b = graphiti_vedge_dst_coord(layout, vedge);
+
+                    vedge->track = GRAPHITI_NO_TRACK;
+
+                    if(a == b)
                         continue;
 
-                    free_track = intervals[i].hi + 1 < intervals[k].lo ||
-                                 intervals[k].hi + 1 < intervals[i].lo;
+                    intervals[count].lo = GRAPHITI_MIN(a, b);
+                    intervals[count].hi = GRAPHITI_MAX(a, b);
+                    intervals[count].group = b > a ? GRAPHITI_GROUP_RIGHT : GRAPHITI_GROUP_LEFT;
+                    intervals[count].key = b > a ? -a : a;
+                    intervals[count].out_track = &vedge->track;
+                    count++;
                 }
-
-                if(free_track)
-                    break;
-
-                track++;
             }
 
-            layout->vedges[intervals[i].vedge].track = track;
-            num_tracks = GRAPHITI_MAX(num_tracks, track + 1);
+            layout->layer_size[l] = GRAPHITI_MAX(layout->layer_size[l], 1);
         }
 
-        layout->channel_tracks[l] = num_tracks;
-        layout->channel_size[l] = num_tracks > 0 ? GRAPHITI_MAX(layer_spacing, num_tracks + 2) :
-                                                   GRAPHITI_MAX(layer_spacing, 1);
+        u32 num_tracks = graphiti_assign_tracks(intervals, count);
+        bool outer = c == 0 || c == layout->num_layers;
+
+        layout->channel_tracks[c] = num_tracks;
+
+        if(outer)
+            layout->channel_size[c] = num_tracks > 0 ? num_tracks + 1 : 0;
+        else
+            layout->channel_size[c] = GRAPHITI_MAX(layer_spacing, num_tracks > 0 ? num_tracks + 2 : 1);
     }
 
     GRAPHITI_FREE(intervals);
 
-    u32 start = 0;
+    u32 start = layout->channel_size[0];
 
     for(u32 l = 0; l < layout->num_layers; l++)
     {
         layout->layer_start[l] = start;
-        start += layout->layer_size[l];
-
-        if(l + 1 < layout->num_layers)
-            start += layout->channel_size[l];
+        start += layout->layer_size[l] + layout->channel_size[l + 1];
     }
 
     return true;
@@ -1872,6 +2155,18 @@ void graphiti_bits_polyline(GraphitiLayout* layout,
             bits[(u64)y * width + x] |= in_bit;
         }
     }
+}
+
+i64 graphiti_layout_track_row(GraphitiLayout* layout, u32 channel, u32 track)
+{
+    if(channel == 0)
+        return (i64)track;
+
+    u32 start = layout->layer_start[channel - 1] + layout->layer_size[channel - 1];
+    u32 margin = channel == layout->num_layers ? 1 :
+                                                 (layout->channel_size[channel] - layout->channel_tracks[channel]) / 2;
+
+    return (i64)start + (i64)margin + (i64)track;
 }
 
 char graphiti_bits_to_char(u8 bits)
@@ -1950,6 +2245,16 @@ void graphiti_draw_node(GraphitiLayout* layout, GraphitiNode* node, GraphitiAlig
 #undef DRAW_AT
 }
 
+void graphiti_draw_port(GraphitiLayout* layout, GraphitiNode* node, u32 side, u32 offset)
+{
+    bool top_down = layout->direction == GraphitiDirection_TopDown;
+    bool output = side == GRAPHITI_SIDE_OUTPUT;
+    u32 x = node->x + (top_down ? offset : (output ? node->width - 1 : 0));
+    u32 y = node->y + (top_down ? (output ? node->height - 1 : 0) : offset);
+
+    layout->canvas[(u64)y * layout->canvas_width + x] = output ? GRAPHITI_PORT_TAIL_CHAR : (top_down ? 'v' : '>');
+}
+
 bool graphiti_layout_render(GraphitiGraph* graph, GraphitiOptions* options)
 {
     GraphitiLayout* layout = &graph->layout;
@@ -1962,7 +2267,7 @@ bool graphiti_layout_render(GraphitiGraph* graph, GraphitiOptions* options)
         in_layer_total = GRAPHITI_MAX(in_layer_total, layout->vnodes[v].pos + (i64)layout->vnodes[v].extent);
 
     u32 last = layout->num_layers - 1;
-    u32 layer_total = layout->layer_start[last] + layout->layer_size[last];
+    u32 layer_total = layout->layer_start[last] + layout->layer_size[last] + layout->channel_size[last + 1];
 
     layout->canvas_width = 2 * layout->x_padding + (top_down ? (u32)in_layer_total : layer_total);
     layout->canvas_height = 2 * layout->y_padding + (top_down ? layer_total : (u32)in_layer_total);
@@ -2013,9 +2318,7 @@ bool graphiti_layout_render(GraphitiGraph* graph, GraphitiOptions* options)
         }
         else
         {
-            i64 row = (i64)channel_start +
-                      (i64)((layout->channel_size[l] - layout->channel_tracks[l]) / 2) +
-                      (i64)vedge->track;
+            i64 row = graphiti_layout_track_row(layout, l + 1, vedge->track);
 
             graphiti_layout_to_canvas(layout, a, start, &xs[0], &ys[0]);
             graphiti_layout_to_canvas(layout, a, row, &xs[1], &ys[1]);
@@ -2025,32 +2328,26 @@ bool graphiti_layout_render(GraphitiGraph* graph, GraphitiOptions* options)
         }
     }
 
-    for(u32 v = 0; v < layout->num_nodes; v++)
+    for(u32 t = 0; t < layout->num_turns; t++)
     {
-        GraphitiNode* node = &graph->nodes[v];
+        GraphitiTurn* turn = &layout->turns[t];
+        bool output = (t & 1) == GRAPHITI_SIDE_OUTPUT;
+        u32 l = layout->vnodes[turn->node].layer;
 
-        if(!node->self_loop)
-            continue;
+        i64 a = graphiti_turn_node_coord(layout, turn);
+        i64 b = layout->vnodes[turn->lane].pos;
+        i64 row = graphiti_layout_track_row(layout, output ? l + 1 : l, turn->track);
+        i64 layer_end = (i64)layout->layer_start[l] + (i64)layout->layer_size[l];
+        i64 start = output ? (i64)layout->layer_start[l] + (i64)layout->vnodes[turn->node].layer_extent :
+                             (i64)layout->layer_start[l] - 1;
+        i64 end = output ? layer_end : layer_end - 1;
+        u8 side = output ? entry : exit;
 
-        u32 x = node->x;
-        u32 y = node->y;
-        u32 w = node->width;
-        u32 h = node->height;
-
-        if(top_down)
-        {
-            xs[0] = x + w;     ys[0] = y + 1;
-            xs[1] = x + w + 1; ys[1] = y + 1;
-            xs[2] = x + w + 1; ys[2] = y + h - 2;
-            xs[3] = x + w;     ys[3] = y + h - 2;
-            graphiti_bits_polyline(layout, bits, xs, ys, 4, GRAPHITI_BIT_LEFT, GRAPHITI_BIT_LEFT);
-        }
-        else
-        {
-            xs[0] = x + w - 2; ys[0] = y + h;
-            xs[1] = x + 1;     ys[1] = y + h;
-            graphiti_bits_polyline(layout, bits, xs, ys, 2, GRAPHITI_BIT_UP, GRAPHITI_BIT_UP);
-        }
+        graphiti_layout_to_canvas(layout, a, start, &xs[0], &ys[0]);
+        graphiti_layout_to_canvas(layout, a, row, &xs[1], &ys[1]);
+        graphiti_layout_to_canvas(layout, b, row, &xs[2], &ys[2]);
+        graphiti_layout_to_canvas(layout, b, end, &xs[3], &ys[3]);
+        graphiti_bits_polyline(layout, bits, xs, ys, 4, side, side);
     }
 
     for(u64 i = 0; i < canvas_sz; i++)
@@ -2061,75 +2358,19 @@ bool graphiti_layout_render(GraphitiGraph* graph, GraphitiOptions* options)
     for(u32 v = 0; v < layout->num_nodes; v++)
         graphiti_draw_node(layout, &graph->nodes[v], options->alignment, wrap);
 
-    char head_forward = top_down ? 'v' : '>';
-    char head_backward = top_down ? '^' : '<';
-
-#define DRAW_AT(x, y, c) layout->canvas[(u64)(y) * layout->canvas_width + (x)] = (c)
-
     for(u32 e = 0; e < layout->num_vedges; e++)
     {
         GraphitiVEdge* vedge = &layout->vedges[e];
-        bool reversed = layout->reversed[vedge->edge];
-        u32 x;
-        u32 y;
 
         if(vedge->src < layout->num_nodes)
-        {
-            GraphitiNode* node = &graph->nodes[vedge->src];
-
-            if(top_down)
-            {
-                x = node->x + vedge->src_off;
-                y = node->y + node->height - 1;
-            }
-            else
-            {
-                x = node->x + node->width - 1;
-                y = node->y + vedge->src_off;
-            }
-
-            DRAW_AT(x, y, reversed ? head_backward : GRAPHITI_PORT_TAIL_CHAR);
-        }
+            graphiti_draw_port(layout, &graph->nodes[vedge->src], GRAPHITI_SIDE_OUTPUT, vedge->src_off);
 
         if(vedge->dst < layout->num_nodes)
-        {
-            GraphitiNode* node = &graph->nodes[vedge->dst];
-
-            if(top_down)
-            {
-                x = node->x + vedge->dst_off;
-                y = node->y;
-            }
-            else
-            {
-                x = node->x;
-                y = node->y + vedge->dst_off;
-            }
-
-            DRAW_AT(x, y, reversed ? GRAPHITI_PORT_TAIL_CHAR : head_forward);
-        }
+            graphiti_draw_port(layout, &graph->nodes[vedge->dst], GRAPHITI_SIDE_INPUT, vedge->dst_off);
     }
 
-    for(u32 v = 0; v < layout->num_nodes; v++)
-    {
-        GraphitiNode* node = &graph->nodes[v];
-
-        if(!node->self_loop)
-            continue;
-
-        if(top_down)
-        {
-            DRAW_AT(node->x + node->width - 1, node->y + 1, GRAPHITI_PORT_TAIL_CHAR);
-            DRAW_AT(node->x + node->width - 1, node->y + node->height - 2, '<');
-        }
-        else
-        {
-            DRAW_AT(node->x + node->width - 2, node->y + node->height - 1, GRAPHITI_PORT_TAIL_CHAR);
-            DRAW_AT(node->x + 1, node->y + node->height - 1, '^');
-        }
-    }
-
-#undef DRAW_AT
+    for(u32 t = 0; t < layout->num_turns; t++)
+        graphiti_draw_port(layout, &graph->nodes[layout->turns[t].node], t & 1, layout->turns[t].node_off);
 
     return true;
 }
@@ -2155,26 +2396,19 @@ bool graphiti_layout_graph(GraphitiGraph* graph, GraphitiOptions* options)
     u32 wrap = options->max_width == 0 ? GRAPHITI_NO_WRAP : options->max_width;
 
     for(u32 v = 0; v < graph->num_nodes; v++)
-    {
         graphiti_node_measure(&graph->nodes[v], wrap);
-        graph->nodes[v].self_loop = false;
-    }
-
-    for(u32 e = 0; e < graph->num_edges; e++)
-        if(graph->edges[e].src == graph->edges[e].dst)
-            graph->nodes[graph->edges[e].src].self_loop = true;
 
     bool top_down = options->direction == GraphitiDirection_TopDown;
     u32 in_layer_spacing = top_down ? options->x_spacing : options->y_spacing;
     u32 layer_spacing = top_down ? options->y_spacing : options->x_spacing;
 
     u32* layers = (u32*)graphiti_alloc_zero((u64)graph->num_nodes * sizeof(u32));
-    layout->reversed = (bool*)graphiti_alloc_zero((u64)graph->num_edges * sizeof(bool));
+    layout->back = (bool*)graphiti_alloc_zero((u64)graph->num_edges * sizeof(bool));
     u32 num_layers = 0;
 
-    bool success = layers != NULL && layout->reversed != NULL &&
-                   graphiti_layout_remove_cycles(graph, layout->reversed) &&
-                   graphiti_layout_assign_layers(graph, layout->reversed, layers, &num_layers) &&
+    bool success = layers != NULL && layout->back != NULL &&
+                   graphiti_layout_remove_cycles(graph, layout->back) &&
+                   graphiti_layout_assign_layers(graph, layout->back, layers, &num_layers) &&
                    graphiti_layout_build(graph, layers, num_layers) &&
                    graphiti_layout_order(layout);
 

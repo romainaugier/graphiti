@@ -59,7 +59,7 @@ public:
 
     void connect(std::size_t src, std::size_t dst)
     {
-        if(src >= m_num_nodes || dst >= m_num_nodes)
+        if(src >= _num_nodes || dst >= _num_nodes)
             throw nb::index_error("invalid node id");
 
         if(!graphiti_connect_nodes(_graph, src, dst))

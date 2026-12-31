@@ -35,7 +35,23 @@ def test_render_contains_nodes() -> None:
     for name in ("entry", "loop.header", "loop.body", "exit"):
         assert name in text
 
-    assert "^" in text
+
+def test_back_edges_use_regular_ports() -> None:
+    graph = graphiti.Graph()
+    first = graph.add_node("first")
+    last = graph.add_node("last")
+
+    graph.connect(first, last)
+    graph.connect(last, first)
+    graph.connect(last, last)
+
+    top_down = graph.render()
+    left_right = graph.render(graphiti.Options(direction=graphiti.Direction.LEFT_RIGHT))
+
+    assert "^" not in top_down
+    assert top_down.count("v") == 3
+    assert "<" not in left_right
+    assert left_right.count(">") == 3
 
 
 def test_left_right() -> None:
